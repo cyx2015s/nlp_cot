@@ -88,7 +88,7 @@ def main():
         logger.info(f"Using {len(few_shot_pool)} samples as few-shot examples")
 
     eval_samples = samples[eval_start:]
-
+    
     # ---- 创建 LLM 客户端 ----
     client = LLMClient(
         api_key=config.llm.api_key,
@@ -105,7 +105,12 @@ def main():
     if config.strategy.name == "self_consistency":
         strategy_kwargs["num_paths"] = config.strategy.num_paths
     elif config.strategy.name == "rag_cot":
+        # RAG: 整个样本池作为检索源（few_shot_pool 是固定示例，额外传入检索池）
         strategy_kwargs["top_k"] = config.strategy.top_k
+        # 检索池 = 全量加载的数据中，排除当前评测样本的部分
+        # 这里传入全部 samples；reason() 时会自动排除当前 query
+        strategy_kwargs["retrieval_pool"] = samples            # 大盘检索池
+        strategy_kwargs["max_few_shot"] = config.strategy.few_shot_examples
     elif config.strategy.name == "multi_agent":
         strategy_kwargs["num_agents"] = config.strategy.num_agents
         strategy_kwargs["debate_rounds"] = config.strategy.debate_rounds
@@ -131,6 +136,8 @@ def main():
     # ---- 保存结果 ----
     Path(config.output_dir).mkdir(parents=True, exist_ok=True)
     result_path = Path(config.output_dir) / f"results_{config.strategy.name}.txt"
+    detail_path = Path(config.output_dir) / f"results_{config.strategy.name}_detail.txt"
+
     with open(result_path, "w", encoding="utf-8") as f:
         f.write(f"Strategy: {config.strategy.name}\n")
         f.write(f"Model: {config.llm.model}\n")
@@ -141,7 +148,28 @@ def main():
         for i, (pred, ref) in enumerate(zip(predictions, references)):
             correct = pred.upper() == ref.upper()
             f.write(f"{i}: pred={pred} ref={ref} {'✓' if correct else '✗'}\n")
-    logger.info(f"Results saved to {result_path}")
+
+    # 详细文件：包含题目、选项、正确答案、模型预测
+    with open(detail_path, "w", encoding="utf-8") as f:
+        f.write(f"Strategy: {config.strategy.name}\n")
+        f.write(f"Model: {config.llm.model}\n")
+        f.write(f"Accuracy: {metrics['accuracy']:.4f} ({metrics['correct']}/{metrics['total']})\n")
+        f.write("=" * 60 + "\n\n")
+        for i, sample in enumerate(eval_samples):
+            pred = predictions[i]
+            ref = references[i]
+            correct = pred.upper() == ref.upper()
+            f.write(f"[Sample {i}] {'✓' if correct else '✗'}\n")
+            f.write(f"Question: {sample.question}\n")
+            for opt in sample.options:
+                f.write(f"  {opt}\n")
+            f.write(f"Correct: {ref}    Predicted: {pred}\n")
+            if sample.rationale:
+                f.write(f"Rationale: {sample.rationale[:200]}...\n")
+            f.write("-" * 60 + "\n\n")
+
+    logger.info(f"Summary saved to {result_path}")
+    logger.info(f"Details (with questions) saved to {detail_path}")
 
 
 if __name__ == "__main__":

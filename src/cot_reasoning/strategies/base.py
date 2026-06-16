@@ -43,9 +43,6 @@ class BaseStrategy(ABC):
         for ex in self.few_shot_examples:
             parts.append(format_prompt(ex, include_rationale=True))
 
-        if include_answer:
-            parts.append(format_prompt(sample) + " Let's think step by step.")
-        else:
-            parts.append(format_prompt(sample))
+        parts.append(format_prompt(sample, include_rationale=not include_answer))
 
         return "\n\n".join(parts)

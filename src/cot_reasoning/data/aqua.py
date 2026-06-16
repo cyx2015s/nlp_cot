@@ -117,10 +117,21 @@ def format_prompt(sample: AQuASample, include_rationale: bool = False) -> str:
         格式化的 prompt 字符串
     """
     options_text = "\n".join(sample.options)
-    prompt = f"Question: {sample.question}\nOptions:\n{options_text}\n\nAnswer:"
+    prompt = f"Question: {sample.question}\nOptions:\n{options_text}"
 
     if include_rationale:
-        prompt += f" Let's think step by step.\n\n{sample.rationale}\n\nTherefore, the answer is {sample.correct}."
+        # Few-shot 示例: 展示完整推理过程 + 干净答案格式
+        prompt += (
+            f"\n\nLet's think step by step.\n\n"
+            f"{sample.rationale}\n\n"
+            f"Therefore, the answer is ({sample.correct})."
+        )
+    else:
+        # 评测用 prompt: 明确要求格式
+        prompt += (
+            f"\n\nLet's think step by step. "
+            f"End your final answer with just the letter in parentheses, like (A), (B), (C), (D), or (E)."
+        )
 
     return prompt
 
@@ -128,9 +139,10 @@ def format_prompt(sample: AQuASample, include_rationale: bool = False) -> str:
 def extract_answer(text: str) -> Optional[str]:
     """从模型输出中提取答案选项 (A-E)。
 
-    支持多种格式:
+    支持多种格式，包括 LaTeX 包裹:
     - "The answer is E"
     - "Therefore, the answer is (E)"
+    - "\\( \\boxed{E} \\)" 或 "$\\boxed{E}$"
     - "E" (单独行)
     - "E)" 或 "(E)"
     """
@@ -138,20 +150,40 @@ def extract_answer(text: str) -> Optional[str]:
 
     text = text.strip()
 
-    # 尝试匹配 "answer is X" 模式
+    # ---- Step 0: 剥离 LaTeX 包裹 ----
+    # \boxed{E} 或 $\boxed{E}$ 或 \( \boxed{E} \)
+    m = re.search(r"\\boxed\{([A-E])\}", text, re.IGNORECASE)
+    if m:
+        return m.group(1).upper()
+
+    # 去掉行内/行间 LaTeX 定界符: \( ... \)  \[ ... \]  $...$  $$...$$
+    text = re.sub(r"\\[\(\[]\s*", "", text)
+    text = re.sub(r"\\[\)\]]\s*", "", text)
+    text = re.sub(r"\$\$?\s*", "", text)
+    text = text.strip()
+
+    # 清理残留 LaTeX 命令: \text{...} → 内容
+    text = re.sub(r"\\text\{([^}]*)\}", r"\1", text)
+
+    # ---- Step 1: "answer is X" 模式 ----
     m = re.search(r"(?:answer\s*(?:is|:)?\s*)([A-E])", text, re.IGNORECASE)
     if m:
         return m.group(1).upper()
 
-    # 尝试匹配 (X) 或 X) 或 X.
+    # ---- Step 2: 最后一个 (X) 或 X) 或 X.  ----
     m = re.search(r"\(?([A-E])\)?[\.\)]?\s*$", text)
     if m:
         return m.group(1).upper()
 
-    # 最后一行是一个单独的字母
+    # ---- Step 3: 最后一行是单独的字母 ----
     lines = text.strip().split("\n")
     last = lines[-1].strip().upper()
     if last in "ABCDE" and len(last) == 1:
         return last
+
+    # ---- Step 4: 全文扫描最后一个孤立的 A-E (兜底) ----
+    m = re.findall(r"\b([A-E])\b", text)
+    if m:
+        return m[-1].upper()
 
     return None
